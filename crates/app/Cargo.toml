@@ -1,0 +1,19 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+    "3d",
+    "bevy_gizmos",
+] }
+
+# WebGPU instead of WebGL2 on the web: 
+# The renderers need stuff that WebGL2 lacks. (storage buffers, compute)
+# Browsers that dont support WebGPU won't be able to use this
+[target.'cfg(target_family = "wasm")'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["webgpu"] }
+
+[lints]
+workspace = true

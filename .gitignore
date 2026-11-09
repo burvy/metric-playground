@@ -1,1 +1,3 @@
 /target
+# machine-local build configuration (linker, target dir), created per checkout
+.cargo/config.toml
