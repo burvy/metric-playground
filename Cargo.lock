@@ -255,6 +255,10 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "glam",
+ "metric-core",
+ "naga",
+ "web-sys",
 ]
 
 [[package]]

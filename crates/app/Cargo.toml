@@ -8,12 +8,20 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "3d",
     "bevy_gizmos",
 ] }
+glam = { version = "0.33.12", default-features = false, features = ["std", "f64"] }
+metric-core = { path = "../metric-core" }
 
 # WebGPU instead of WebGL2 on the web: 
 # The renderers need stuff that WebGL2 lacks. (storage buffers, compute)
 # Browsers that dont support WebGPU won't be able to use this
 [target.'cfg(target_family = "wasm")'.dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["webgpu"] }
+# Read `?space=h3|s3|e3` from the page URL (already in the tree through bevy_winit).
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+
+[dev-dependencies]
+# Same naga as wgpu uses, to parse and validate our shaders in unit tests.
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

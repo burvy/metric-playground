@@ -41,6 +41,15 @@ impl Walker {
         self.body = restore_ground(self.body.then(&rotation_y(self.space(), yaw)));
     }
 
+    /// DOC: move the whole body by the isometry `g` (`body <- g * body`), for recentring: when the
+    /// world looks the same after `g` (a symmetry of a tiled world), this changes nothing you can
+    /// see but brings the body back near the origin, where f32 is accurate. `g` must preserve
+    /// the ground plane, as moves along the ground and turns about the vertical do.
+    pub fn recenter(&mut self, g: &Isometry) {
+        debug_assert_eq!(g.space(), self.space());
+        self.body = restore_ground(g.then(&self.body));
+    }
+
     /// Camera pose: lifted `height` above the feet along the vertical geodesic, then tilted by
     /// `pitch` (radians about the local x axis).
     pub fn eye(&self, height: f64, pitch: f64) -> Isometry {
@@ -77,6 +86,37 @@ impl Space {
             Space::Euclidean => p.y,
             Space::Hyperbolic => p.y.asinh(),
             Space::Spherical => p.y.clamp(-1.0, 1.0).asin(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod recenter_tests {
+    use super::*;
+    use glam::DQuat;
+
+    #[test]
+    fn recentering_by_a_ground_move_keeps_the_view_relative_to_the_moved_world() {
+        // Recentring by g must equal walking in a world moved by g: every point p of the world
+        // is seen from the new eye exactly as g*p was seen from the old one.
+        for space in Space::ALL {
+            let mut walker = Walker::new(space);
+            walker.step(DVec2::new(0.3, -0.7));
+            walker.turn(0.4);
+            let g = Isometry::rotation(space, DQuat::from_rotation_y(1.1))
+                .then(&Isometry::translation(space, DVec3::new(-0.5, 0.0, 0.2)));
+            let before = walker.eye(0.25, 0.1);
+            walker.recenter(&g);
+            let after = walker.eye(0.25, 0.1);
+            let p = space.exp_origin(DVec3::new(0.2, 0.3, -0.9));
+            let seen_before = before.inverse().apply(p);
+            let seen_after = after.inverse().apply(g.apply(p));
+            assert!(
+                (seen_before - seen_after).abs().max_element() < 1e-12,
+                "{space:?}"
+            );
+            assert_eq!(walker.ground_defect(), 0.0);
+            assert!(walker.body().defect() < 1e-12);
         }
     }
 }

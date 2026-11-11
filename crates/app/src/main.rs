@@ -1,4 +1,8 @@
-//! a window with an orbit camera and a grid for R^3.
+//! metric playground. Two views, Tab switches between them:
+//! - the inside view (default): walk around inside H3, S3 or E3 (see `inside`);
+//! - the lab: an orbit camera and a grid for R^3.
+
+mod inside;
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -11,14 +15,54 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "metric playground".into(),
+                // On the web, draw into the page's <canvas id="bevy"> and follow its size.
+                canvas: Some("#bevy".into()),
+                fit_canvas_to_parent: true,
                 ..default()
             }),
             ..default()
         }))
+        .init_state::<AppView>()
+        .add_plugins(inside::InsidePlugin)
         .init_resource::<OrbitCamera>()
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, (update_orbit, draw_reference_frame).chain())
+        // PreStartup, so the camera exists when the first view's OnEnter runs.
+        .add_systems(PreStartup, spawn_camera)
+        .add_systems(Update, switch_view)
+        .add_systems(
+            Update,
+            (update_orbit, draw_reference_frame)
+                .chain()
+                .run_if(in_state(AppView::Lab)),
+        )
+        .add_systems(OnEnter(AppView::Lab), reset_title)
         .run();
+}
+
+/// Which view is showing.
+#[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppView {
+    /// First-person, inside a curved space.
+    #[default]
+    Inside,
+    /// Orbit camera over a flat grid.
+    Lab,
+}
+
+fn switch_view(
+    keys: Res<ButtonInput<KeyCode>>,
+    view: Res<State<AppView>>,
+    mut next: ResMut<NextState<AppView>>,
+) {
+    if keys.just_pressed(KeyCode::Tab) {
+        next.set(match view.get() {
+            AppView::Inside => AppView::Lab,
+            AppView::Lab => AppView::Inside,
+        });
+    }
+}
+
+fn reset_title(mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>) {
+    window.title = "metric playground | lab | Tab: inside view".into();
 }
 
 #[derive(Component)]
