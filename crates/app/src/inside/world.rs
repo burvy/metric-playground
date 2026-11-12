@@ -63,6 +63,90 @@ pub fn build_world(tiling: &Tiling, style: &WorldStyle) -> MeshData {
     out
 }
 
+/// DOC: S3 only: the half-turn in the x-w plane, `(x, y, z, w) -> (-x, y, z, -w)`. It is a
+/// rotation of R^4 (so an isometry of S3) that takes the origin to its antipode `-origin` and
+/// fixes the y and z axes, so it maps the ground (y = 0) to itself and keeps "up" up.
+/// `spawn * antipode_turn()` is therefore a pose standing on the ground exactly opposite you.
+pub fn antipode_turn() -> Isometry {
+    Isometry::from_matrix_unchecked(
+        Space::Spherical,
+        glam::DMat4::from_diagonal(DVec4::new(-1.0, 1.0, 1.0, -1.0)),
+    )
+}
+
+/// A tall box (a landmark) standing on the ground at `pose`: the Klein box `[-b, b] x [0, top]
+/// x [-b, b]`, whose six faces are pieces of geodesic planes.
+pub fn add_tower(mesh: &mut MeshData, space: Space, b: f64, height: f64, pose: &Isometry) {
+    let top = klein_radius(space, height);
+    let side = [0.15, 0.55, 0.60, 1.0];
+    let cap = [0.85, 0.95, 0.95, 1.0];
+    let at = |x: f64, y: f64, z: f64| klein_to_point(space, DVec3::new(x, y, z));
+    let mut t = MeshData::default();
+    // Corners counter-clockwise seen from outside; normals from the plane a*xyz = c*w.
+    let faces: [([DVec4; 4], DVec3, f64, [f32; 4]); 6] = [
+        (
+            [at(b, 0.0, -b), at(b, top, -b), at(b, top, b), at(b, 0.0, b)],
+            DVec3::X,
+            b,
+            side,
+        ),
+        (
+            [
+                at(-b, 0.0, b),
+                at(-b, top, b),
+                at(-b, top, -b),
+                at(-b, 0.0, -b),
+            ],
+            -DVec3::X,
+            b,
+            side,
+        ),
+        (
+            [at(b, 0.0, b), at(b, top, b), at(-b, top, b), at(-b, 0.0, b)],
+            DVec3::Z,
+            b,
+            side,
+        ),
+        (
+            [
+                at(-b, 0.0, -b),
+                at(-b, top, -b),
+                at(b, top, -b),
+                at(b, 0.0, -b),
+            ],
+            -DVec3::Z,
+            b,
+            side,
+        ),
+        (
+            [
+                at(-b, top, -b),
+                at(-b, top, b),
+                at(b, top, b),
+                at(b, top, -b),
+            ],
+            DVec3::Y,
+            top,
+            cap,
+        ),
+        (
+            [
+                at(-b, 0.0, -b),
+                at(b, 0.0, -b),
+                at(b, 0.0, b),
+                at(-b, 0.0, b),
+            ],
+            -DVec3::Y,
+            0.0,
+            side,
+        ),
+    ];
+    for (corners, a, c, color) in faces {
+        push_quad(&mut t, corners, plane_normal(space, a, c), color);
+    }
+    append_transformed(mesh, &t, pose);
+}
+
 /// The normal of the geodesic plane `a*xyz = c*w` (a flat plane in the Klein chart), as an R^4
 /// vector orthogonal to the plane's points in the space's inner product: `(a, -c/k)`, or
 /// `(a, 0)` in E3. Already tangent at every point of the plane.
@@ -206,6 +290,30 @@ mod tests {
                 t.tiles.len(),
                 mesh.points.len()
             );
+        }
+    }
+
+    #[test]
+    fn antipode_tower_stands_opposite_the_spawn() {
+        let space = Space::Spherical;
+        let spawn = crate::inside::InsideView::new(space).walker.body();
+        let pose = spawn.then(&antipode_turn());
+        assert!(pose.defect() < 1e-12);
+        // Base centre at distance pi from the spawn feet, on the ground.
+        let base = pose.position();
+        assert!((space.distance(spawn.position(), base) - std::f64::consts::PI).abs() < 1e-9);
+        assert!(base.y.abs() < 1e-12);
+        // Its up direction is the ground normal there (y in R^4, like at the spawn).
+        let up = pose.apply(space.exp_origin(DVec3::Y * 0.1)) - base;
+        assert!(up.y > 0.09);
+        let mut mesh = MeshData::default();
+        add_tower(&mut mesh, space, 0.06, 1.0, &pose);
+        for (p, n) in mesh.points.iter().zip(&mesh.normals) {
+            let p = DVec4::from_array(p.map(f64::from));
+            let n = DVec4::from_array(n.map(f64::from));
+            assert!(space.model_error(p) < 1e-6);
+            assert!(space.inner(p, n).abs() < 1e-6);
+            assert!(p.y > -1e-6, "tower dips under the floor");
         }
     }
 

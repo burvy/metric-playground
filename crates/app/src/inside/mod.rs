@@ -9,18 +9,22 @@
 //! perspective matrix.
 
 mod controls;
+mod import;
 mod material;
 #[cfg(test)]
 mod shader_math;
 #[cfg(not(target_family = "wasm"))]
 mod shots;
+mod subdivide;
 mod tiling;
 mod world;
 
 use bevy::{asset::embedded_asset, camera::visibility::NoFrustumCulling, prelude::*};
+use glam::DVec4;
 use metric_core::curved::{Isometry, Space, Walker};
 
 use crate::AppView;
+use import::{ObjectEntity, Objects};
 use material::{InsideMaterial, InsideUniform};
 use tiling::Tiling;
 
@@ -34,6 +38,7 @@ impl Plugin for InsidePlugin {
         embedded_asset!(app, "inside.wesl");
         app.add_plugins(MaterialPlugin::<InsideMaterial>::default())
             .insert_resource(InsideView::new(starting_space()))
+            .init_resource::<Objects>()
             .add_systems(Startup, create_materials)
             .add_systems(OnEnter(AppView::Inside), enter)
             .add_systems(OnExit(AppView::Inside), exit)
@@ -44,8 +49,12 @@ impl Plugin for InsidePlugin {
                     controls::grab_cursor,
                     controls::switch_space,
                     controls::move_camera,
+                    import::load_objects,
+                    import::edit_objects,
                     recenter,
                     rebuild_world,
+                    import::build_objects,
+                    import::cull_objects,
                     update_uniforms,
                     controls::show_status,
                 )
@@ -54,6 +63,8 @@ impl Plugin for InsidePlugin {
             );
         #[cfg(not(target_family = "wasm"))]
         shots::add(app);
+        #[cfg(target_family = "wasm")]
+        app.add_systems(Startup, import::web::install);
     }
 }
 
@@ -85,9 +96,9 @@ pub struct InsideView {
     pub pitch: f64,
     /// `Some(eye pose)` in fly mode.
     pub fly: Option<Isometry>,
-    /// What all recentring moves add up to: your true pose is `offset * eye`. Only used to
-    /// report the distance from the start; nothing is drawn with it.
-    pub offset: Isometry,
+    /// Where you started (your feet), recentred along with everything else. Only used to
+    /// report the distance from the start.
+    pub start: FarPoint,
     pub snaps: u64,
 }
 
@@ -100,13 +111,14 @@ impl InsideView {
         let corner = 0.6 * tiling.inradius;
         walker.step(glam::DVec2::new(corner, corner));
         walker.turn(-3.0 * std::f64::consts::FRAC_PI_4);
+        let start = FarPoint::new(space, walker.body().position());
         Self {
             space,
             tiling,
             walker,
             pitch: 0.0,
             fly: None,
-            offset: Isometry::identity(space),
+            start,
             snaps: 0,
         }
     }
@@ -124,23 +136,28 @@ impl InsideView {
             Some(pose) => pose.position(),
             None => self.walker.body().position(),
         };
-        self.space.distance_from_origin(self.offset.apply(here))
+        self.start.distance_from(here)
     }
 
-    /// Applies the tiling's recentring snap, if you have walked (or flown) onto another tile.
-    pub fn recenter(&mut self) {
+    /// Applies the tiling's recentring snap, if you have walked (or flown) onto another tile,
+    /// and returns the move so other things in the world can follow it.
+    ///
+    /// DOC: no snap in S3. S3 coordinates are bounded (|x| <= 1), so f32 never runs out there,
+    /// and without the snap the S3 world may hold unique things (the antipode tower) that
+    /// would break the snap's rule that every tile looks the same.
+    pub fn recenter(&mut self) -> Option<Isometry> {
+        if self.space == Space::Spherical {
+            return None;
+        }
         let here = self.eye().position();
-        let Some(g) = self.tiling.snap(here) else {
-            return;
-        };
+        let g = self.tiling.snap(here)?;
         self.walker.recenter(&g);
         if let Some(pose) = self.fly {
             self.fly = Some(g.then(&pose).renormalize());
         }
-        // Not renormalized: far out in H3 its entries reach cosh(d) ~ 1e26 at d = 60, where
-        // renormalizing breaks down, while the plain product stays accurate relative to its size.
-        self.offset = self.offset.then(&g.inverse());
+        self.start.apply(&g);
         self.snaps += 1;
+        Some(g)
     }
 }
 
@@ -277,8 +294,64 @@ fn exit(
     }
 }
 
-fn recenter(mut view: ResMut<InsideView>) {
-    view.recenter();
+fn recenter(mut view: ResMut<InsideView>, mut objects: ResMut<Objects>) {
+    if let Some(g) = view.recenter() {
+        import::recenter_objects(&mut objects, &g);
+    }
+}
+
+/// DOC: a point that may be very far away in H3, stored as `p = e^L * hat` with `|hat| = 1`
+/// (in R^4). A plain H3 point at distance d has coordinates about e^d, which overflow f64 at
+/// d ~ 710; here the size goes into `L` instead, so walking any distance is fine. Recentring
+/// applies `g` to `hat` and moves its length into `L`. S3 and E3 points never get large, so
+/// they keep `L = 0` and the plain point.
+pub struct FarPoint {
+    space: Space,
+    hat: DVec4,
+    log_scale: f64,
+}
+
+impl FarPoint {
+    pub fn new(space: Space, p: DVec4) -> Self {
+        let mut f = Self {
+            space,
+            hat: p,
+            log_scale: 0.0,
+        };
+        f.rescale();
+        f
+    }
+
+    fn rescale(&mut self) {
+        if self.space == Space::Hyperbolic {
+            let n = self.hat.length();
+            self.hat /= n;
+            self.log_scale += n.ln();
+        }
+    }
+
+    /// `p <- g * p`.
+    pub fn apply(&mut self, g: &Isometry) {
+        self.hat = g.apply(self.hat);
+        self.rescale();
+    }
+
+    /// Distance from a nearby (ordinary-sized) point `here`.
+    /// DOC: H3: cosh d = -<here, p> = e^L * c with c = -<here, hat>. Once that is huge,
+    /// acosh(x) = ln(2x) to within e^-2d, so d = L + ln(2c), with no overflow.
+    pub fn distance_from(&self, here: DVec4) -> f64 {
+        let space = self.space;
+        if space != Space::Hyperbolic {
+            return space.distance(here, self.hat);
+        }
+        let c = -space.inner(here, self.hat);
+        let log_x = self.log_scale + c.ln();
+        if log_x < 20.0 {
+            space.distance(here, self.hat * self.log_scale.exp())
+        } else {
+            log_x + std::f64::consts::LN_2
+        }
+    }
 }
 
 /// (Re)builds the world meshes whenever the space changes. In S3 every mesh is spawned twice,
@@ -287,7 +360,7 @@ fn rebuild_world(
     mut commands: Commands,
     view: Res<InsideView>,
     built: Option<Res<BuiltFor>>,
-    old: Query<Entity, With<InsideEntity>>,
+    old: Query<Entity, (With<InsideEntity>, Without<ObjectEntity>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     materials: Res<InsideMaterials>,
     mut clear: ResMut<ClearColor>,
@@ -302,7 +375,18 @@ fn rebuild_world(
         cube_scale: SpaceStyle::of(view.space).cube_scale,
         ..default()
     };
-    let data = world::build_world(&view.tiling, &style);
+    let mut data = world::build_world(&view.tiling, &style);
+    if view.space == Space::Spherical {
+        // The landmark at the antipode of the spawn point (see `world::antipode_turn`).
+        let spawn = InsideView::new(Space::Spherical).walker.body();
+        world::add_tower(
+            &mut data,
+            Space::Spherical,
+            0.06,
+            1.0,
+            &spawn.then(&world::antipode_turn()),
+        );
+    }
     info!(
         "inside view: built {:?}, {{4,{}}} tiling, edge {:.4}, circumradius {:.4}, {} tiles, {} vertices",
         view.space,
@@ -329,17 +413,19 @@ fn rebuild_world(
     clear.0 = SpaceStyle::of(view.space).clear_color();
 }
 
-/// Uploads this frame's camera to both materials.
+/// Uploads this frame's camera to the world materials, and camera^-1 * pose to each object's.
 fn update_uniforms(
     view: Res<InsideView>,
+    objects: Res<Objects>,
     camera: Single<&Camera, With<Camera3d>>,
     handles: Res<InsideMaterials>,
     mut materials: ResMut<Assets<InsideMaterial>>,
 ) {
     let style = SpaceStyle::of(view.space);
+    let view_from_world = view.eye().inverse().renormalize();
     let base = InsideUniform {
         clip_from_view: camera.clip_from_view(),
-        view_from_model: view.eye().inverse().renormalize().as_mat4(),
+        view_from_model: view_from_world.as_mat4(),
         params: Vec4::new(view.space.curvature() as f32, 0.0, style.fog, style.reach),
         sky: Vec4::new(style.sky[0], style.sky[1], style.sky[2], style.ambient),
     };
@@ -347,6 +433,45 @@ fn update_uniforms(
         if let Some(mut m) = materials.get_mut(handle) {
             m.u = base;
             m.u.params.y = antipodal;
+        }
+    }
+    for o in &objects.list {
+        let view_from_model = view_from_world.then(&o.pose).as_mat4();
+        for (i, handle) in o.materials.iter().enumerate() {
+            if let Some(mut m) = materials.get_mut(handle) {
+                m.u = base;
+                m.u.view_from_model = view_from_model;
+                m.u.params.y = i as f32;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod far_point_tests {
+    use super::*;
+    use glam::DVec3;
+
+    #[test]
+    fn start_distance_survives_a_very_long_h3_walk() {
+        // Moving the start point back by 1 each step is what walking forward 1 does to it.
+        let space = Space::Hyperbolic;
+        let g = Isometry::translation(space, DVec3::new(0.0, 0.0, 1.0));
+        let mut start = FarPoint::new(space, space.origin());
+        for n in 1..=2000 {
+            start.apply(&g);
+            let d = start.distance_from(space.origin());
+            assert!((d - n as f64).abs() < 1e-6 * n as f64, "step {n}: {d}");
+        }
+    }
+
+    #[test]
+    fn start_distance_is_plain_in_s3_and_e3() {
+        for space in [Space::Spherical, Space::Euclidean] {
+            let g = Isometry::translation(space, DVec3::new(0.3, 0.0, 0.4));
+            let mut start = FarPoint::new(space, space.origin());
+            start.apply(&g);
+            assert!((start.distance_from(space.origin()) - 0.5).abs() < 1e-12);
         }
     }
 }

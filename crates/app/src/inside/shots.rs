@@ -12,7 +12,10 @@ use bevy::{
 use glam::{DQuat, DVec2, DVec3};
 use metric_core::curved::{Isometry, Space};
 
-use super::InsideView;
+use super::{
+    InsideView,
+    import::{self, Objects},
+};
 use crate::AppView;
 
 pub fn add(app: &mut App) {
@@ -127,6 +130,9 @@ struct Preset {
     pitch: f64,
     /// `Some(height)`: fly mode, hovering this far above the floor.
     fly: Option<f64>,
+    /// `Some((sample index, reach, distance ahead))`: place a built-in sample whose farthest
+    /// vertex is `reach` from its base centre, standing `distance` ahead (0 = under your feet).
+    sample: Option<(usize, f64, f64)>,
 }
 
 const PRESETS: &[Preset] = &[
@@ -137,6 +143,7 @@ const PRESETS: &[Preset] = &[
         yaw: 0.15,
         pitch: -0.12,
         fly: None,
+        sample: None,
     },
     Preset {
         name: "h3-after-60-units",
@@ -145,6 +152,7 @@ const PRESETS: &[Preset] = &[
         yaw: 0.15,
         pitch: -0.12,
         fly: None,
+        sample: None,
     },
     Preset {
         name: "h3-above",
@@ -153,6 +161,7 @@ const PRESETS: &[Preset] = &[
         yaw: 0.0,
         pitch: -1.2,
         fly: Some(1.5),
+        sample: None,
     },
     Preset {
         name: "s3-walk",
@@ -161,6 +170,7 @@ const PRESETS: &[Preset] = &[
         yaw: 0.15,
         pitch: 0.0,
         fly: None,
+        sample: None,
     },
     Preset {
         name: "s3-look-up",
@@ -169,6 +179,7 @@ const PRESETS: &[Preset] = &[
         yaw: 0.15,
         pitch: 0.6,
         fly: None,
+        sample: None,
     },
     Preset {
         name: "s3-above",
@@ -177,6 +188,79 @@ const PRESETS: &[Preset] = &[
         yaw: 0.0,
         pitch: -1.2,
         fly: Some(0.6),
+        sample: None,
+    },
+    Preset {
+        name: "s3-straight-up",
+        space: Space::Spherical,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 1.5,
+        fly: None,
+        sample: None,
+    },
+    Preset {
+        name: "h3-colonnade-small",
+        space: Space::Hyperbolic,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 0.1,
+        fly: None,
+        sample: Some((1, 0.4, 0.8)),
+    },
+    Preset {
+        name: "h3-colonnade-big",
+        space: Space::Hyperbolic,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 0.1,
+        fly: None,
+        sample: Some((1, 2.5, 2.0)),
+    },
+    Preset {
+        name: "e3-colonnade-big",
+        space: Space::Euclidean,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 0.1,
+        fly: None,
+        sample: Some((1, 2.5, 2.0)),
+    },
+    Preset {
+        name: "s3-colonnade-big",
+        space: Space::Spherical,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 0.1,
+        fly: None,
+        sample: Some((1, 1.2, 1.0)),
+    },
+    Preset {
+        name: "h3-plaza-big",
+        space: Space::Hyperbolic,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: -0.3,
+        fly: Some(0.6),
+        sample: Some((0, 3.0, 0.0)),
+    },
+    Preset {
+        name: "s3-plaza-big",
+        space: Space::Spherical,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: -0.3,
+        fly: Some(0.6),
+        sample: Some((0, 2.0, 0.0)),
+    },
+    Preset {
+        name: "h3-ring",
+        space: Space::Hyperbolic,
+        walk: 0.0,
+        yaw: 0.0,
+        pitch: 0.2,
+        fly: None,
+        sample: Some((2, 1.5, 1.8)),
     },
     Preset {
         name: "e3-walk",
@@ -185,16 +269,35 @@ const PRESETS: &[Preset] = &[
         yaw: 0.15,
         pitch: -0.12,
         fly: None,
+        sample: None,
     },
 ];
 
-fn apply(preset: &Preset, view: &mut InsideView) {
+fn apply(preset: &Preset, view: &mut InsideView, objects: &mut Objects, commands: &mut Commands) {
     *view = InsideView::new(preset.space);
+    for o in objects.list.drain(..) {
+        for e in o.entities {
+            commands.entity(e).despawn();
+        }
+    }
+    objects.poses_are_for(preset.space);
+    if let Some((i, reach, ahead)) = preset.sample {
+        let (name, bytes) = import::SAMPLES[i];
+        let shape = import::parse_obj(bytes, [0.25, 0.55, 0.80, 1.0]).expect("sample parses");
+        let size = reach / shape.max_radius();
+        import::add_object(objects, view, name.into(), shape, 0.0);
+        let o = objects.list.last_mut().unwrap();
+        o.size = size;
+        o.clamp_size(preset.space);
+        o.pose = import::pose_ahead(view, ahead);
+    }
     let mut left = preset.walk;
     while left > 0.0 {
         let step = left.min(0.05);
         view.walker.step(DVec2::new(0.0, -step));
-        view.recenter();
+        if let Some(g) = view.recenter() {
+            import::recenter_objects(objects, &g);
+        }
         left -= step;
     }
     view.walker.turn(preset.yaw);
@@ -217,6 +320,7 @@ fn run_script(
     mut commands: Commands,
     mut script: ResMut<ShotScript>,
     mut view: ResMut<InsideView>,
+    mut objects: ResMut<Objects>,
     mut next: ResMut<NextState<AppView>>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -246,7 +350,7 @@ fn run_script(
         return;
     };
     if script.frame == 0 {
-        apply(preset, &mut view);
+        apply(preset, &mut view, &mut objects, &mut commands);
     }
     script.frame += 1;
     // Wait for the world to build and the pipeline to compile (longer for the first shot).

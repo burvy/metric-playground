@@ -12,7 +12,7 @@ use bevy::{
 use glam::{DQuat, DVec2, DVec3};
 use metric_core::curved::{Isometry, Space};
 
-use super::InsideView;
+use super::{InsideView, import::Objects};
 
 /// Radians per pixel of mouse movement.
 const LOOK_SPEED: f64 = 0.0025;
@@ -124,6 +124,7 @@ pub fn move_camera(
 pub fn show_status(
     time: Res<Time>,
     view: Res<InsideView>,
+    objects: Res<Objects>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut last: Local<f64>,
     mut fps: Local<f64>,
@@ -148,8 +149,21 @@ pub fn show_status(
     };
     let name = format!("{name}, floor {{4,{}}}", view.tiling.q);
     let mode = if view.fly.is_some() { "fly" } else { "walk" };
+    let obj = match (&objects.message, objects.selected()) {
+        (Some((msg, at)), _) if now - at < 4.0 => format!(" * {msg}"),
+        (_, Some(o)) => format!(
+            " * {} [{}/{}] size {:.2} reach {:.2} ({}k tris)",
+            o.name,
+            objects.selected + 1,
+            objects.list.len(),
+            o.size,
+            o.size * o.shape.max_radius(),
+            o.triangles / 1000
+        ),
+        _ => String::new(),
+    };
     window.title = format!(
-        "{name} * {mode} * {:.2} from start * {} snaps * defect {:.0e} * {:.0} fps  |  click+mouse, WASD, 1/2/3, F fly, R reset, Tab lab",
+        "{name} * {mode} * {:.2} from start * {} snaps * defect {:.0e} * {:.0} fps{obj}  |  click+mouse, WASD, 1/2/3, F fly, R reset, O open .obj, P sample, G carry, Z/X turn, wheel size, N next, Bksp delete, Tab lab",
         view.distance_from_start(),
         view.snaps,
         view.eye().defect(),
