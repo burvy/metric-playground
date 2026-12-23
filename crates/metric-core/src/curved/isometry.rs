@@ -92,7 +92,7 @@ impl Isometry {
     }
 
     /// the inverse motion, computed from the structure instead of a general matrix
-    /// inverse: `Mᵀ` in S3, `J Mᵀ J` with `J = diag(1, 1, 1, -1)` in H3, `[Rᵀ | -Rᵀt]` in E3.
+    /// inverse: `M^T` in S3, `J M^T J` with `J = diag(1, 1, 1, -1)` in H3, `[R^T | -R^Tt]` in E3.
     /// The camera's view matrix is `pose.inverse()`.
     pub fn inverse(&self) -> Isometry {
         let m = self.matrix;
@@ -120,7 +120,7 @@ impl Isometry {
     }
 
     /// How far rounding has pushed the matrix from a true isometry: the largest entry of
-    /// `MᵀGM - G` (G is the inner product's matrix), relative to the size of M's entries.
+    /// `M^TGM - G` (G is the inner product's matrix), relative to the size of M's entries.
     pub fn defect(&self) -> f64 {
         let m = self.matrix;
         let mut worst: f64 = 0.0;

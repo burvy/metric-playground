@@ -41,7 +41,7 @@ pub fn unproject(space: Space, model: Model, x: DVec3) -> Option<DVec4> {
 }
 
 /// Distance between two points given in model coordinates, using the textbook closed form for
-/// each model (e.g. Poincaré: `arcosh(1 + 2|a-b|^2 / ((1-|a|^2)(1-|b|^2)))`). Agrees with
+/// each model (e.g. Poincare: `arcosh(1 + 2|a-b|^2 / ((1-|a|^2)(1-|b|^2)))`). Agrees with
 /// [`Space::distance`]; less accurate for very close points.
 pub fn model_distance(space: Space, model: Model, a: DVec3, b: DVec3) -> f64 {
     let (a2, b2) = (a.length_squared(), b.length_squared());

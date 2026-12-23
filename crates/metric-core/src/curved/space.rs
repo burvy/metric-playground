@@ -29,7 +29,7 @@ impl Space {
     }
 
     /// generalized sine: `sin t`, `t`, `sinh t` for k = +1, 0, -1. With [`Space::cs`] it
-    /// lets one formula serve all three spaces (`cs² + k·sn² = 1`).
+    /// lets one formula serve all three spaces (`cs^2 + k*sn^2 = 1`).
     pub fn sn(self, t: f64) -> f64 {
         match self {
             Space::Euclidean => t,
@@ -59,7 +59,7 @@ impl Space {
     }
 
     /// the inner product that defines lengths: the dot product of R^4 for S3, the
-    /// Minkowski form `xyz·xyz - w·w` for H3, and the xyz dot product for E3. The E3 one is
+    /// Minkowski form `xyz*xyz - w*w` for H3, and the xyz dot product for E3. The E3 one is
     /// only meaningful for tangent vectors (w = 0), not for points.
     pub fn inner(self, a: DVec4, b: DVec4) -> f64 {
         match self {
@@ -104,9 +104,9 @@ impl Space {
         self.inner(v, v).max(0.0).sqrt()
     }
 
-    /// geodesic distance. S3: `arccos(p·q)`, H3: `arcosh(-<p,q>)`, E3: `|p - q|`.
-    /// Computed with equivalent chord formulas (`2·atan2(|p-q|, |p+q|)` and
-    /// `2·asinh(|p-q|/2)`) because arccos and arcosh lose precision for nearby points.
+    /// geodesic distance. S3: `arccos(p*q)`, H3: `arcosh(-<p,q>)`, E3: `|p - q|`.
+    /// Computed with equivalent chord formulas (`2*atan2(|p-q|, |p+q|)` and
+    /// `2*asinh(|p-q|/2)`) because arccos and arcosh lose precision for nearby points.
     pub fn distance(self, p: DVec4, q: DVec4) -> f64 {
         match self {
             Space::Euclidean => (p.truncate() - q.truncate()).length(),
@@ -123,9 +123,9 @@ impl Space {
         }
     }
 
-    /// distance from the origin. In S3 this is `atan2(|xyz|, w)` in `[0, π]`, which stays
+    /// distance from the origin. In S3 this is `atan2(|xyz|, w)` in `[0, pi]`, which stays
     /// correct past the equator (w < 0), so the S3 renderer can use it as depth. In S3 every
-    /// point is also seen a second time, in direction `-xyz` at distance `2π - θ` (light going
+    /// point is also seen a second time, in direction `-xyz` at distance `2pi - theta` (light going
     /// the long way round), so the renderer draws S3 twice.
     pub fn distance_from_origin(self, p: DVec4) -> f64 {
         let r = p.truncate().length();
@@ -151,8 +151,8 @@ impl Space {
     }
 
     /// exponential map at the origin: walk `|v|` along the geodesic leaving the origin in
-    /// direction `v`. Result `(sn|v| · v/|v|, cs|v|)`. Mesh-local coordinates go through this,
-    /// so small meshes look normal and big ones bend. In S3 it wraps around once `|v| > π`.
+    /// direction `v`. Result `(sn|v| * v/|v|, cs|v|)`. Mesh-local coordinates go through this,
+    /// so small meshes look normal and big ones bend. In S3 it wraps around once `|v| > pi`.
     pub fn exp_origin(self, v: DVec3) -> DVec4 {
         let t = v.length();
         (v * self.sn_over_t(t)).extend(self.cs(t))
@@ -169,8 +169,8 @@ impl Space {
         xyz * (self.distance_from_origin(p) / r)
     }
 
-    /// exponential map at any point: `cs(|v|)·p + sn(|v|)·v/|v|`, where `v` is tangent at
-    /// `p` (`<p, v> = 0`). This is the great-circle formula `cos t·p + sin t·u`, with
+    /// exponential map at any point: `cs(|v|)*p + sn(|v|)*v/|v|`, where `v` is tangent at
+    /// `p` (`<p, v> = 0`). This is the great-circle formula `cos t*p + sin t*u`, with
     /// cosh/sinh in H3.
     pub fn exp(self, p: DVec4, v: DVec4) -> DVec4 {
         let t = self.tangent_norm(v);
@@ -196,13 +196,13 @@ impl Space {
         self.exp(p, self.log(p, q) * t)
     }
 
-    /// circumference of a circle of radius r: `2π·sn(r)`. It grows exponentially in H3,
+    /// circumference of a circle of radius r: `2pi*sn(r)`. It grows exponentially in H3,
     /// and in S3 it shrinks back to 0 at the antipode.
     pub fn circle_circumference(self, r: f64) -> f64 {
         std::f64::consts::TAU * self.sn(r)
     }
 
-    /// Area of a sphere of radius r: `4π·sn(r)²`. Light from a lamp falls off as its inverse.
+    /// Area of a sphere of radius r: `4pi*sn(r)^2`. Light from a lamp falls off as its inverse.
     pub fn sphere_area(self, r: f64) -> f64 {
         2.0 * std::f64::consts::TAU * self.sn(r).powi(2)
     }
